@@ -1,0 +1,963 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+  <title>Leyendas Legendarias AR</title>
+  <style>
+    *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+    body{background:#0a0a0a;color:#fff;font-family:'Segoe UI',sans-serif;overflow:hidden;width:100vw;height:100vh;touch-action:none}
+
+    #splash{position:fixed;inset:0;z-index:100;background:#0a0a0a;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:2rem;text-align:center;transition:opacity .5s}
+    #splash.hidden{opacity:0;pointer-events:none}
+    #splash h1{font-size:clamp(1.8rem,7vw,2.4rem);color:#ff2222;text-shadow:0 0 24px #ff000077;letter-spacing:.06em}
+    #splash p{color:#999;font-size:.9rem;max-width:300px;line-height:1.6}
+
+    .previews-grid{display:grid;grid-template-columns:repeat(2, 1fr);gap:10px;margin:8px 0}
+    .img-frame{border:2px solid #ff2222;border-radius:10px;padding:4px;box-shadow:0 0 15px #ff000044;width:80px;height:100px;overflow:hidden;flex-shrink:0}
+    .img-frame img{width:100%;height:100%;object-fit:cover;border-radius:6px}
+
+    #start-btn{background:#cc0000;color:#fff;border:none;border-radius:8px;padding:14px 36px;font-size:1rem;font-weight:700;cursor:pointer;text-transform:uppercase;letter-spacing:.06em;box-shadow:0 0 20px #ff000055;width:100%;max-width:280px}
+    #start-btn:active{background:#ff1111;transform:scale(.97)}
+
+    /* Cámara */
+    #cam-video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;display:none}
+    #cam-video.active{display:block}
+
+    /* Canvas AR encima de la cámara */
+    #ar-canvas{position:fixed;inset:0;width:100%;height:100%;z-index:2;display:none;pointer-events:none}
+    #ar-canvas.active{display:block}
+
+    /* HUD */
+    #hud{position:fixed;bottom:28px;left:0;right:0;z-index:10;display:none;justify-content:center;pointer-events:none}
+    #hud.visible{display:flex}
+    #hud-pill{background:rgba(0,0,0,.65);border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:8px 20px;font-size:13px;color:#ccc;backdrop-filter:blur(6px);transition:all .3s}
+    #hud-pill.found{color:#ff4444;border-color:rgba(255,68,68,.3)}
+
+    /* Visor de enfoque */
+    #viewfinder{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:5;pointer-events:none;display:none;width:65vw;max-width:260px;aspect-ratio:1;transition:aspect-ratio 0.3s ease}
+    #viewfinder.active{display:block}
+    #viewfinder svg{width:100%;height:100%}
+
+    #error-msg{display:none;position:fixed;inset:0;z-index:200;background:#0a0a0a;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:2rem;text-align:center}
+    #error-msg.visible{display:flex}
+    #error-msg h2{color:#581C59;font-size:1.3rem}
+    #error-msg p{color:#581C59;font-size:.9rem;max-width:280px;line-height:1.6}
+    #error-msg button{background:#D9BA1E;color:#fff;border:none;border-radius:8px;padding:12px 28px;font-size:.95rem;cursor:pointer}
+
+    #btn-album{position:fixed;top:calc(14px + env(safe-area-inset-top,0px));right:14px;z-index:20;background:rgba(0,0,0,.65);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:10px 18px;font-size:14px;font-weight:600;cursor:pointer;backdrop-filter:blur(6px);touch-action:manipulation}
+    #btn-album:active{background:rgba(255,34,34,.7)}
+    #btn-torch{position:fixed;bottom:calc(24px + env(safe-area-inset-bottom,0px));left:14px;z-index:20;display:none;background:rgba(0,0,0,.65);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;backdrop-filter:blur(6px);touch-action:manipulation}
+    #dbg{position:fixed;top:8px;left:8px;z-index:99;font-size:11px;color:#0f0;background:rgba(0,0,0,.8);padding:4px 8px;border-radius:4px;font-family:monospace;display:none;max-width:95vw;line-height:1.5}
+  </style>
+</head>
+<body>
+
+<div id="splash" style="display:none">
+  <h1>💀 SCARE CAM AR</h1>
+  <p>Apunta la cámara a cualquiera de estas imágenes:</p>
+  <div class="previews-grid" id="previews-container">
+    <!-- Se generan dinámicamente -->
+  </div>
+  <p style="font-size:11px;color:#666">Mantén la imagen elegida dentro del visor</p>
+  <button id="start-btn">🎃 Iniciar</button>
+</div>
+
+<div id="error-msg">
+  <h2>⚠️ Sin acceso a cámara</h2>
+  <p>Permite el acceso a la cámara y recarga la página.</p>
+  <button onclick="location.reload()">Reintentar</button>
+</div>
+
+<video id="cam-video" autoplay playsinline muted></video>
+<canvas id="ar-canvas"></canvas>
+
+<!-- Visor que guía al usuario a enfocar la imagen -->
+<div id="viewfinder">
+  <svg viewBox="0 0 100 126" preserveAspectRatio="none" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="1" y="1" width="98" height="124" rx="4" stroke="rgba(255,255,255,0.5)" stroke-width="1" stroke-dasharray="4 3"/>
+    <!-- Esquinas -->
+    <path d="M1 20 L1 1 L20 1" stroke="#ff2222" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M80 1 L99 1 L99 20" stroke="#ff2222" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M1 106 L1 125 L20 125" stroke="#ff2222" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M80 125 L99 125 L99 106" stroke="#ff2222" stroke-width="2.5" stroke-linecap="round"/>
+  </svg>
+</div>
+
+<button id="btn-torch" type="button">🔦 Luz</button>
+<button id="btn-album" type="button">🧩 Álbum</button>
+
+<div id="hud"><div id="hud-pill">Centra la imagen en el visor 👁️</div></div>
+<div id="dbg"></div>
+
+<video id="horror-src" loop playsinline muted
+  style="position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none"></video>
+
+<script src="catalogo.js"></script>
+<script>
+/* =====================================================================
+   MOTOR DE DETECCIÓN  (no depende del DOM: se puede probar aparte)
+
+   Cómo decide que hay un sticker (todo debe cumplirse a la vez):
+     1. Hay luz y detalle en la imagen (no es oscuridad / ruido de sensor).
+     2. COLOR: el histograma de color del área coincide con el del sticker
+        (invariante a rotación y casi independiente del fondo).
+     3. ESTRUCTURA: correlación del dibujo (gris, bordes, 9 zonas) con el
+        sticker, probando pequeñas rotaciones.
+     4. El parche tiene brillo y contraste reales comparado con el sticker.
+     5. Es un pico "afilado" (no una textura repetitiva ni un patrón liso).
+     6. Gana con margen al resto de stickers (adaptativo por pareja).
+     7. Se mantiene en la MISMA posición varios frames seguidos.
+   ===================================================================== */
+/*==CORE_START==*/
+
+// ── Stickers: ajustes por tipo (se eligen en catalogo.js → deteccion.tipo) ──
+//  k     = tolerancia a zonas "planas" (stickers claros/lavados: k bajo)
+//  pesos = importancia de [gris, bordes, color espacial, zonas 3x3]
+//  sens  = multiplicador de sensibilidad (>1 detecta más fácil)
+const PRESETS_DETECCION = {
+  normal: { k:1.0,  pesos:[0.30,0.15,0.10,0.45], sens:1.0 },
+  claro:  { k:0.45, pesos:[0.25,0.10,0.25,0.40], sens:1.0 },
+  oscuro: { k:0.6,  pesos:[0.30,0.15,0.10,0.45], sens:1.0 }
+};
+const DEG = Math.PI/180;
+function opcionesDeteccion(d){
+  d = d || {};
+  const p    = PRESETS_DETECCION[d.tipo] || PRESETS_DETECCION.normal;
+  const sens = Math.min(2, Math.max(0.5, Number(d.sensibilidad) || 1)) * p.sens;
+  // rotacion: grados de giro tolerados (0 a 60). Por defecto ±40°.
+  const rn   = Number(d.rotacion);
+  const rot  = Math.min(60, Math.max(0, Number.isFinite(rn) ? rn : 40));
+  const angles = [0];
+  for(let a=10;a<=rot;a+=10) angles.push(a*DEG, -a*DEG);
+  return { fondo: d.fondo || '#ffffff', k:p.k, pesos:p.pesos, sens, minSdCoarse:0.6*p.k, angles };
+}
+
+// ── Resoluciones ──
+const FRAME_W  = 360;               // ancho del frame que se lee de la cámara (alto = proporcional, par)
+const WORK_W   = FRAME_W/2;         // frame reducido 2x2 para la búsqueda rápida
+const K_FRAME  = FRAME_W/WORK_W;
+const FINE_N   = 48;                // parche de verificación 48x48
+const COARSE_N = 12;                // plantilla de búsqueda rápida 12x12
+const SCALES   = [0.22,0.30,0.40,0.52,0.66,0.82,0.98];  // tamaños probados (fracción del lado corto)
+
+// ── Umbrales (afínalos con ?debug en la URL) ──
+const DETECT_TH      = 0.50;  // correlación estructural mínima para detectar
+const LOSE_TH        = 0.32;  // por debajo se pierde el seguimiento
+const DETECT_RELAX   = 0.05;  // cuánto se relaja DETECT_TH con poca luz (pequeño a propósito)
+const TRACK_RELAX    = 0.10;  // relajación del seguimiento con poca luz (ya detectado)
+const BC_MIN         = 0.70;  // coincidencia de color mínima (0-1) para detectar
+const BC_LOSE        = 0.50;  // coincidencia de color mínima para seguir
+const EDGE_MIN       = 0.08;  // correlación mínima de bordes
+const MIN_FRAME_LUMA = 14;    // brillo medio del frame (0-255): por debajo = oscuridad casi total
+const MIN_SNR        = 3.0;   // detalle de la escena vs ruido del sensor (ruido puro ≈ 1)
+const MIN_PATCH_LUMA = 16;    // brillo medio mínimo del parche
+const MIN_SD_RATIO   = 0.10;  // contraste del parche respecto al contraste del sticker
+const SHARP_MIN      = 0.15;  // el pico debe caer al desplazar la ventana (descarta patrones repetitivos)
+const MARGIN         = 0.16;  // máximo; el margen real se adapta por pareja de stickers
+const GOOD_FRAC      = 0.55;  // fracción mínima de zonas (de 9) que deben coincidir
+const CONFIRM_FRAMES = 4;     // lecturas consecutivas en el mismo sitio (hasta +2 con poca luz)
+const MISS_MAX       = 6;
+const SMOOTH         = 0.35;
+const DETECT_MS      = 120;
+const COOLDOWN_MS    = 700;
+const PROP_MIN       = 0.20;  // puntaje mínimo de un candidato de la búsqueda rápida
+const PROP_MIN_BC    = 0.35;  // color mínimo para considerar una ventana en la búsqueda rápida
+const TOP_K          = 3;
+
+// ── Eventos hacia la interfaz (los define el resto de la página) ──
+let onActivar = ()=>{}, onPerder = ()=>{}, onEstado = ()=>{}, onDebug = ()=>{};
+
+// ── Estado ──
+let markers=[], markersReady=false;
+let detected=false, activeTarget=null, trackBox=null, trackAng=0, missCount=0, swapCount=0;
+let pending=null, cooldownUntil=0;
+let frameLuma=128, darkness=0, snr=99;
+let WORK_H=135, FRAME_H=270, frameData=null;
+
+// ─────────────────────────────────────────────────────────────
+// Color: histograma de 14 casillas (12 tonos + oscuro + neutro)
+// ─────────────────────────────────────────────────────────────
+const HB=12, NB=14, DARK=12, NEUT=13;
+function smooth01(x,a,b){ if(x<=a) return 0; if(x>=b) return 1; const t=(x-a)/(b-a); return t*t*(3-2*t); }
+function pesosColor(r,g,b,vref,w){
+  w.fill(0);
+  const mx=r>g?(r>b?r:b):(g>b?g:b), mn=r<g?(r<b?r:b):(g<b?g:b);
+  const d=mx-mn, v=mx/vref, s=mx>0?d/mx:0;
+  const wD=1-smooth01(v,0.12,0.30), rest=1-wD;
+  const wC=smooth01(s,0.14,0.38)*rest;
+  w[DARK]=wD; w[NEUT]=rest-wC;
+  if(wC>0 && d>0){
+    let h;
+    if(mx===r) h=((g-b)/d)%6; else if(mx===g) h=(b-r)/d+2; else h=(r-g)/d+4;
+    if(h<0) h+=6;
+    const t=h*2, i0=Math.floor(t), f=t-i0;
+    w[i0%HB]+=wC*(1-f); w[(i0+1)%HB]+=wC*f;
+  }
+}
+// normaliza a suma 1 y suaviza el círculo de tonos (tolera cambios de balance de blancos)
+function finishHistInto(src,dst){
+  let s=0; for(let i=0;i<NB;i++) s+=src[i];
+  if(s<=1e-9){ dst.fill(0); return dst; }
+  const inv=1/s;
+  for(let i=0;i<HB;i++) dst[i]=inv*(0.5*src[i]+0.25*src[(i+HB-1)%HB]+0.25*src[(i+1)%HB]);
+  dst[DARK]=src[DARK]*inv; dst[NEUT]=src[NEUT]*inv;
+  return dst;
+}
+function bhat(a,b){ let s=0; for(let i=0;i<NB;i++) s+=Math.sqrt(a[i]*b[i]); return s; }
+
+function vrefDe(r,g,b,idx){
+  const h=new Uint32Array(256);
+  for(let q=0;q<idx.length;q++){ const i=idx[q]; let v=Math.max(r[i],g[i],b[i]); v=v>255?255:(v<0?0:v|0); h[v]++; }
+  let acc=0; const lim=idx.length*0.95;
+  for(let v=0;v<256;v++){ acc+=h[v]; if(acc>=lim) return Math.max(v,60); }
+  return 255;
+}
+function histDe(r,g,b,idx,vref){
+  const acc=new Float32Array(NB), w=new Float32Array(NB);
+  for(let q=0;q<idx.length;q++){
+    const i=idx[q]; pesosColor(r[i],g[i],b[i],vref,w);
+    for(let k=0;k<NB;k++) acc[k]+=w[k];
+  }
+  return finishHistInto(acc,new Float32Array(NB));
+}
+
+// ─────────────────────────────────────────────────────────────
+// Geometría: las chapas son redondas → se ignoran las esquinas
+// ─────────────────────────────────────────────────────────────
+const MASK_R=0.47;
+function circMask(N,r){const m=new Uint8Array(N*N);for(let y=0;y<N;y++)for(let x=0;x<N;x++)m[y*N+x]=Math.hypot((x+.5)/N-.5,(y+.5)/N-.5)<=r?1:0;return m;}
+function maskIdx(m){const o=[];for(let i=0;i<m.length;i++)if(m[i])o.push(i);return Int32Array.from(o);}
+const FINE_CIRC=circMask(FINE_N,MASK_R), FINE_ALL=new Uint8Array(FINE_N*FINE_N).fill(1);
+const COARSE_CIRC=circMask(COARSE_N,MASK_R), COARSE_ALL=new Uint8Array(COARSE_N*COARSE_N).fill(1);
+function insetOf(circ){ return circ?0.146:0.08; }   // cuadrado inscrito (solo píxeles del sticker)
+function makeGeom(circ){
+  const fm=circ?FINE_CIRC:FINE_ALL, B=FINE_N/3, blk=[];
+  for(let by=0;by<3;by++) for(let bx=0;bx<3;bx++){
+    const l=[];
+    for(let y=0;y<B;y++) for(let x=0;x<B;x++) if(fm[(by*B+y)*FINE_N+bx*B+x]) l.push(y*B+x);
+    blk.push({idx:Int32Array.from(l),use:l.length>=B*B*0.5});
+  }
+  const ins=insetOf(circ), a=Math.round(FINE_N*ins), z=Math.round(FINE_N*(1-ins)), inner=[];
+  for(let y=a;y<z;y++) for(let x=a;x<z;x++) inner.push(y*FINE_N+x);
+  return {circ,idx:maskIdx(fm),blk,cidx:maskIdx(circ?COARSE_CIRC:COARSE_ALL),inner:Int32Array.from(inner)};
+}
+
+// ─────────────────────────────────────────────────────────────
+// Descriptores de estructura
+// ─────────────────────────────────────────────────────────────
+// Normaliza (media 0, desv 1) solo sobre idx. Escala para que dot() = correlación real.
+function norm(a, minStd, idx){
+  const n=a.length, c=idx.length; let s=0;
+  for(let q=0;q<c;q++) s+=a[idx[q]];
+  const m=s/c; let v=0;
+  for(let q=0;q<c;q++){ const d=a[idx[q]]-m; v+=d*d; }
+  const sd=Math.sqrt(v/c);
+  if(sd<minStd){ a.fill(0); return false; }
+  const t=new Float32Array(c), f=Math.sqrt(n/c)/sd;
+  for(let q=0;q<c;q++) t[q]=(a[idx[q]]-m)*f;
+  a.fill(0);
+  for(let q=0;q<c;q++) a[idx[q]]=t[q];
+  return true;
+}
+function dot(a,b){ let s=0; for(let i=0;i<a.length;i++) s+=a[i]*b[i]; return s/a.length; }
+// Brillo medio y contraste ABSOLUTOS (0-255), sin "estirar" el contraste como hace norm()
+function rawStats(raw, idx){
+  const c=idx.length; let s=0, q=0;
+  for(let i=0;i<c;i++) s+=raw[idx[i]];
+  const mean=s/c;
+  for(let i=0;i<c;i++){ const d=raw[idx[i]]-mean; q+=d*d; }
+  return {mean, sd:Math.sqrt(q/c)};
+}
+// Box blur 3x3: quita ruido de cámaras malas y empareja nitidez de plantilla y cámara
+function blur3(a,N){
+  const o=new Float32Array(a.length);
+  for(let y=0;y<N;y++) for(let x=0;x<N;x++){
+    let s=0,c=0;
+    for(let dy=-1;dy<=1;dy++){ const yy=y+dy; if(yy<0||yy>=N) continue;
+      for(let dx=-1;dx<=1;dx++){ const xx=x+dx; if(xx<0||xx>=N) continue; s+=a[yy*N+xx]; c++; } }
+    o[y*N+x]=s/c;
+  }
+  return o;
+}
+function makeDesc(data,N,k,geom,conInterior,idxAlt){
+  k = k || 1;
+  const n=N*N;
+  let r=new Float32Array(n), g=new Float32Array(n), b=new Float32Array(n);
+  for(let i=0;i<n;i++){ r[i]=data[i*4]; g[i]=data[i*4+1]; b[i]=data[i*4+2]; }
+  r=blur3(r,N); g=blur3(g,N); b=blur3(b,N);
+  const raw=new Float32Array(n);
+  for(let i=0;i<n;i++) raw[i]=0.299*r[i]+0.587*g[i]+0.114*b[i];
+  // color (antes de normalizar los canales)
+  const vref=vrefDe(r,g,b,geom.idx);
+  const hist=histDe(r,g,b,geom.idx,vref);
+  const histIn=conInterior?histDe(r,g,b,geom.inner,vref):null;
+  const histAlt=idxAlt?histDe(r,g,b,idxAlt,vref):null;   // color SIN la zona usada para corregir el tinte
+  const edge=new Float32Array(n);
+  for(let y=1;y<N-1;y++) for(let x=1;x<N-1;x++){
+    const i=y*N+x;
+    edge[i]=Math.hypot(raw[i+1]-raw[i-1], raw[i+N]-raw[i-N]);
+  }
+  const B=N/3, blocks=[], blockOK=[];
+  for(let by=0;by<3;by++) for(let bx=0;bx<3;bx++){
+    const arr=new Float32Array(B*B), bk=geom.blk[by*3+bx];
+    for(let y=0;y<B;y++) for(let x=0;x<B;x++) arr[y*B+x]=raw[(by*B+y)*N+bx*B+x];
+    blockOK.push(bk.use && norm(arr,0.8*k,bk.idx)); blocks.push(arr);
+  }
+  const gray=Float32Array.from(raw);
+  norm(gray,0.8*k,geom.idx); norm(edge,0.3*k,geom.idx);
+  norm(r,0.8*k,geom.idx); norm(g,0.8*k,geom.idx); norm(b,0.8*k,geom.idx);
+  return {raw,gray,edge,r,g,b,blocks,blockOK,hist,histIn,histAlt};
+}
+function compareDesc(t,w,P){
+  P = P || [0.30,0.15,0.10,0.45];
+  const gs=dot(t.gray,w.gray);
+  const es=dot(t.edge,w.edge);
+  const cs=(dot(t.r,w.r)+dot(t.g,w.g)+dot(t.b,w.b))/3;
+  let sum=0,cnt=0,good=0;
+  for(let i=0;i<t.blocks.length;i++){
+    if(!t.blockOK[i]) continue;
+    const s=dot(t.blocks[i],w.blocks[i]);
+    sum+=s; cnt++; if(s>0.30) good++;
+  }
+  const blk=cnt?sum/cnt:gs;
+  const goodFrac=cnt?good/cnt:1;
+  const score=P[0]*gs+P[1]*es+P[2]*cs+P[3]*blk;
+  // Si hubo corrección de tinte, el color se compara fuera de la zona de referencia (que por
+  // construcción siempre coincide) para que una plantilla no "explique" mejor el tinte que otra.
+  const bc=(t.histAlt&&w.histAlt)?bhat(t.histAlt,w.histAlt):bhat(t.hist,w.hist);
+  return {g:gs,e:es,c:cs,blk,goodFrac,score,bc};
+}
+function clamp01(x){ return x<0?0:(x>1?1:x); }
+// Puntaje combinado (estructura + color) para elegir y comparar entre stickers
+function fusion(score,bc){ return 0.6*score + 0.4*clamp01((bc-0.3)/0.7); }
+
+function makeCoarse(desc,FINE,COARSE,kMin,geom){
+  const k=FINE/COARSE, out=new Float32Array(COARSE*COARSE);
+  for(let j=0;j<COARSE;j++) for(let i=0;i<COARSE;i++){
+    let s=0;
+    for(let y=0;y<k;y++) for(let x=0;x<k;x++) s+=desc.raw[(j*k+y)*FINE+i*k+x];
+    out[j*COARSE+i]=s/(k*k);
+  }
+  norm(out,0.6*(kMin||1),geom.cidx);
+  return out;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Muestreo de un parche (con rotación) desde un RGBA → N×N RGBA (Float32)
+// Supermuestreo para reducir aliasing al bajar de resolución.
+// ─────────────────────────────────────────────────────────────
+function muestrear(src,W,H,cx,cy,sw,sh,ang,N,out){
+  const ca=Math.cos(ang), sa=Math.sin(ang);
+  const sub=Math.max(1,Math.min(4,Math.round(Math.max(sw,sh)/N/1.5))), inv=1/sub, norm2=1/(sub*sub);
+  for(let j=0;j<N;j++) for(let i=0;i<N;i++){
+    let r=0,g=0,b=0;
+    for(let sj=0;sj<sub;sj++) for(let si=0;si<sub;si++){
+      const u=((i+(si+0.5)*inv)/N-0.5)*sw, v=((j+(sj+0.5)*inv)/N-0.5)*sh;
+      let x=cx+u*ca-v*sa-0.5, y=cy+u*sa+v*ca-0.5;
+      if(x<0) x=0; else if(x>W-1) x=W-1;
+      if(y<0) y=0; else if(y>H-1) y=H-1;
+      const x0=x|0, y0=y|0, x1=x0+1<W?x0+1:x0, y1=y0+1<H?y0+1:y0, fx=x-x0, fy=y-y0;
+      const i00=(y0*W+x0)*4, i10=(y0*W+x1)*4, i01=(y1*W+x0)*4, i11=(y1*W+x1)*4;
+      const w00=(1-fx)*(1-fy), w10=fx*(1-fy), w01=(1-fx)*fy, w11=fx*fy;
+      r+=src[i00]*w00+src[i10]*w10+src[i01]*w01+src[i11]*w11;
+      g+=src[i00+1]*w00+src[i10+1]*w10+src[i01+1]*w01+src[i11+1]*w11;
+      b+=src[i00+2]*w00+src[i10+2]*w10+src[i01+2]*w01+src[i11+2]*w11;
+    }
+    const o=(j*N+i)*4; out[o]=r*norm2; out[o+1]=g*norm2; out[o+2]=b*norm2; out[o+3]=255;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Marcadores (stickers)
+// ─────────────────────────────────────────────────────────────
+function agregarMarcador(item,rgba,tw,th){
+  const opt=opcionesDeteccion(item.deteccion);
+  const ratio=tw/th, dd=item.deteccion||{};
+  // forma: 'circulo' | 'rect'. Si no se indica, una imagen cuadrada se trata como chapa redonda.
+  const circ=dd.forma?dd.forma==='circulo':Math.abs(ratio-1)<0.04;
+  const geom=makeGeom(circ);
+  const buf=new Float32Array(FINE_N*FINE_N*4);
+  muestrear(rgba,tw,th,tw/2,th/2,tw,th,0,FINE_N,buf);
+  const wb=referenciaBlanco(buf,geom.idx);
+  const idxNA=idxSin(geom.idx,wb);
+  const desc=makeDesc(buf,FINE_N,opt.k,geom,true,idxNA);
+  const st=rawStats(desc.raw,geom.idx);
+  markers.push({
+    data:item, opt, geom, ratio, desc, hist:desc.hist, histIn:desc.histIn,
+    tmean:st.mean, tsd:st.sd, conf:{}, wb, idxNA, tchroma:chromaP90(buf,geom.idx),
+    coarse:makeCoarse(desc,FINE_N,COARSE_N,opt.k,geom)
+  });
+}
+// Balance de blancos guiado por la plantilla: si el sticker tiene una zona clara y poco saturada
+// (blanco, crema, rosa pálido, celeste...), se mide cómo se ve esa zona en la cámara (luz cálida, fría,
+// cámara mala) y se corrige el tinte del parche antes de comparar color. Todos los stickers que tienen
+// zona clara se tratan igual (así ninguno "explica" mejor que otro un tinte). Solo corrige TINTE
+// (no brillo) y con límites, para no inventar coincidencias.
+function referenciaBlanco(buf,idx){
+  let p=0; { const h=new Uint32Array(256); for(let q=0;q<idx.length;q++){ const i=idx[q]*4; const v=Math.max(buf[i],buf[i+1],buf[i+2])|0; h[v>255?255:v]++; }
+    let a=0; const lim=idx.length*0.95; for(let v=0;v<256;v++){ a+=h[v]; if(a>=lim){ p=v; break; } } }
+  p=Math.max(p,60);
+  const sel=[]; let R=0,G=0,B=0;
+  for(let q=0;q<idx.length;q++){
+    const i=idx[q]*4, r=buf[i], g=buf[i+1], b=buf[i+2];
+    const mx=Math.max(r,g,b), mn=Math.min(r,g,b);
+    if(mx/p>0.70 && (mx-mn)/mx<0.30){ sel.push(idx[q]); R+=r; G+=g; B+=b; }   // zona clara y poco saturada
+  }
+  if(sel.length<idx.length*0.06) return null;
+  const n=sel.length;
+  return {idx:Int32Array.from(sel), ref:[R/n,G/n,B/n]};
+}
+// Percentil 90 de la "intensidad de color" (max-min) de un parche
+function chromaP90(buf,idx){
+  const h=new Uint32Array(256);
+  for(let q=0;q<idx.length;q++){ const i=idx[q]*4; const c=Math.max(buf[i],buf[i+1],buf[i+2])-Math.min(buf[i],buf[i+1],buf[i+2]); h[c>255?255:(c<0?0:c|0)]++; }
+  let a=0; const lim=idx.length*0.90;
+  for(let v=0;v<256;v++){ a+=h[v]; if(a>=lim) return v; }
+  return 255;
+}
+// Cámaras lavadas/con neblina pierden saturación: se devuelve al parche la saturación que tendría
+// el sticker (limitado a x2.2, y solo si el parche tiene algo de color real).
+function compensarSaturacion(buf,m){
+  const p=chromaP90(buf,m.geom.idx);
+  if(m.tchroma<25) return;                         // sticker casi sin color: nada que compensar
+  const k=Math.min(2.2,m.tchroma/Math.max(p,8));
+  if(k<=1.05) return;
+  for(let i=0;i<buf.length;i+=4){
+    const r=buf[i],g=buf[i+1],b=buf[i+2], y=0.299*r+0.587*g+0.114*b;
+    let nr=y+k*(r-y), ng=y+k*(g-y), nb=y+k*(b-y);
+    buf[i]=nr<0?0:(nr>255?255:nr); buf[i+1]=ng<0?0:(ng>255?255:ng); buf[i+2]=nb<0?0:(nb>255?255:nb);
+  }
+}
+function idxSin(idx,wb){
+  if(!wb) return null;
+  const ex=new Set(wb.idx), o=[];
+  for(let q=0;q<idx.length;q++) if(!ex.has(idx[q])) o.push(idx[q]);
+  return o.length>=idx.length*0.15 ? Int32Array.from(o) : null;
+}
+function corregirTinte(buf,wb){
+  if(!wb) return;
+  let R=0,G=0,B=0; const n=wb.idx.length;
+  for(let q=0;q<n;q++){ const i=wb.idx[q]*4; R+=buf[i]; G+=buf[i+1]; B+=buf[i+2]; }
+  R/=n; G/=n; B/=n;
+  if(R<8||G<8||B<8) return;                       // demasiado oscuro para estimar
+  let gr=wb.ref[0]/R, gg=wb.ref[1]/G, gb=wb.ref[2]/B;
+  const y=0.299*gr+0.587*gg+0.114*gb; gr/=y; gg/=y; gb/=y;   // primero se quita el brillo (solo importa el tinte)
+  const lim=v=>Math.min(1.8,Math.max(0.55,v));
+  gr=lim(gr); gg=lim(gg); gb=lim(gb);
+  for(let i=0;i<buf.length;i+=4){
+    const r=buf[i]*gr, g=buf[i+1]*gg, b=buf[i+2]*gb;
+    buf[i]=r>255?255:r; buf[i+1]=g>255?255:g; buf[i+2]=b>255?255:b;
+  }
+}
+// Qué tan parecidos son entre sí los stickers → margen adaptativo
+function calcConf(){
+  for(const a of markers) for(const b of markers){
+    if(a===b) continue;
+    const c=compareDesc(a.desc,b.desc,a.opt.pesos);
+    a.conf[b.data.id]=fusion(c.score,c.bc);
+  }
+  markersReady=true;
+}
+function margenPar(a,b){
+  // Margen relativo a cuánto se parecen las plantillas: si son casi gemelas (misma chapa en otro color)
+  // basta una diferencia pequeña; si son muy distintas se exige más.
+  const sim=a.conf[b.data.id]||0;
+  return Math.min(MARGIN,Math.max(0.012,0.35*(1-sim)));
+}
+
+// ─────────────────────────────────────────────────────────────
+// Preparación del frame: reducción 2x2, integrales de brillo y de color,
+// brillo medio y relación detalle/ruido
+// ─────────────────────────────────────────────────────────────
+let workR=null,workG=null,workB=null,workGray=null,integ=null,hInt=null;
+const wvTmp=new Float32Array(NB), rsTmp=new Float32Array(NB);
+const cellBuf=new Float32Array(COARSE_N*COARSE_N);
+function prepararFrame(data,FW,FH){
+  frameData=data; FRAME_H=FH;
+  const W=WORK_W, H=Math.floor(FH/2), n=W*H, W1=W+1;
+  WORK_H=H;
+  if(!workR||workR.length!==n){
+    workR=new Float32Array(n); workG=new Float32Array(n); workB=new Float32Array(n); workGray=new Float32Array(n);
+    integ=new Float64Array(W1*(H+1));
+    hInt=[]; for(let b=0;b<NB;b++) hInt.push(new Float32Array(W1*(H+1)));
+  }
+  const vh=new Uint32Array(256);
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){
+    const i0=(2*y*FW+2*x)*4, i2=i0+FW*4, o=y*W+x;
+    const r=(data[i0]+data[i0+4]+data[i2]+data[i2+4])/4;
+    const g=(data[i0+1]+data[i0+5]+data[i2+1]+data[i2+5])/4;
+    const b=(data[i0+2]+data[i0+6]+data[i2+2]+data[i2+6])/4;
+    workR[o]=r; workG[o]=g; workB[o]=b; workGray[o]=0.299*r+0.587*g+0.114*b;
+    vh[Math.max(r,g,b)|0]++;
+  }
+  let acc=0, vref=255; const lim=n*0.95;
+  for(let v=0;v<256;v++){ acc+=vh[v]; if(acc>=lim){ vref=Math.max(v,60); break; } }
+  // integrales (brillo y 14 casillas de color)
+  for(let y=0;y<H;y++){
+    let row=0; rsTmp.fill(0);
+    for(let x=0;x<W;x++){
+      const o=y*W+x, p=(y+1)*W1+x+1, q=y*W1+x+1;
+      row+=workGray[o]; integ[p]=integ[q]+row;
+      pesosColor(workR[o],workG[o],workB[o],vref,wvTmp);
+      for(let b=0;b<NB;b++){ rsTmp[b]+=wvTmp[b]; hInt[b][p]=hInt[b][q]+rsTmp[b]; }
+    }
+  }
+  frameLuma=integ[H*W1+W]/(W*H);
+  darkness=Math.min(1,Math.max(0,(110-frameLuma)/70));
+  // ruido del sensor (Immerkaer) y detalle de la escena (desv. de bloques 4x4)
+  let sAcc=0; const g=workGray;
+  for(let y=1;y<H-1;y++) for(let x=1;x<W-1;x++){
+    const i=y*W+x;
+    const v=g[i-W-1]-2*g[i-W]+g[i-W+1]-2*g[i-1]+4*g[i]-2*g[i+1]+g[i+W-1]-2*g[i+W]+g[i+W+1];
+    sAcc+=Math.abs(v);
+  }
+  const sigma=Math.sqrt(Math.PI/2)*sAcc/(6*(W-2)*(H-2));
+  let bs=0,bq=0,bn=0;
+  for(let by=0;by+4<=H;by+=4) for(let bx=0;bx+4<=W;bx+=4){
+    let s=0; for(let yy=0;yy<4;yy++) for(let xx=0;xx<4;xx++) s+=g[(by+yy)*W+bx+xx];
+    s/=16; bs+=s; bq+=s*s; bn++;
+  }
+  const bm=bs/bn, structStd=Math.sqrt(Math.max(0,bq/bn-bm*bm));
+  snr=structStd/Math.max(sigma/4,0.25);
+}
+
+// ─────────────────────────────────────────────────────────────
+// Búsqueda rápida: color (rápido, invariante a giro) + correlación gruesa
+// ─────────────────────────────────────────────────────────────
+const hS1=new Float32Array(NB), hS2=new Float32Array(NB);
+let lastBC=0, lastNCC=0;
+function bcVentana(px,py,ww,wh,m){
+  const W1=WORK_W+1, ins=insetOf(m.geom.circ);
+  const x0=Math.round(px+ww*ins), x1=Math.round(px+ww*(1-ins));
+  const y0=Math.round(py+wh*ins), y1=Math.round(py+wh*(1-ins));
+  if(x1<=x0||y1<=y0) return 0;
+  for(let b=0;b<NB;b++){
+    const I=hInt[b];
+    hS1[b]=I[y1*W1+x1]-I[y0*W1+x1]-I[y1*W1+x0]+I[y0*W1+x0];
+  }
+  finishHistInto(hS1,hS2);
+  return bhat(hS2,m.histIn);
+}
+function coarseScore(px,py,ww,wh,tc,minSd,cidx){
+  const W1=WORK_W+1, N=COARSE_N, cw=ww/N, ch=wh/N, c=cidx.length;
+  let sum=0,sq=0;
+  for(let q=0;q<c;q++){
+    const idx=cidx[q], j=(idx/N)|0, i=idx-j*N;
+    const y0=Math.round(py+j*ch);
+    const y1=Math.min(WORK_H,Math.max(y0+1,Math.round(py+(j+1)*ch)));
+    const x0=Math.round(px+i*cw);
+    const x1=Math.min(WORK_W,Math.max(x0+1,Math.round(px+(i+1)*cw)));
+    const v=(integ[y1*W1+x1]-integ[y0*W1+x1]-integ[y1*W1+x0]+integ[y0*W1+x0])/((x1-x0)*(y1-y0));
+    cellBuf[q]=v; sum+=v; sq+=v*v;
+  }
+  const mean=sum/c, sd=Math.sqrt(Math.max(0,sq/c-mean*mean));
+  if(sd<(minSd||0.6)) return 0;
+  let d=0;
+  for(let q=0;q<c;q++) d+=(cellBuf[q]-mean)/sd*tc[cidx[q]];
+  return d/Math.sqrt(N*N*c);
+}
+// puntaje de propuesta: color (65% estructura / 35% color); -1 si el color no encaja ni de lejos
+function puntajeProp(px,py,ww,wh,m){
+  const bc=bcVentana(px,py,ww,wh,m); lastBC=bc;
+  if(bc<PROP_MIN_BC){ lastNCC=0; return -1; }
+  const ncc=coarseScore(px,py,ww,wh,m.coarse,m.opt.minSdCoarse,m.geom.cidx); lastNCC=ncc;
+  return 0.65*ncc+0.35*bc;
+}
+function proponer(m){
+  const cands=[], base=Math.min(WORK_W,WORK_H);
+  for(const sc of SCALES){
+    const wh=Math.round(base*sc), ww=Math.round(wh*m.ratio);
+    if(ww>WORK_W||wh>WORK_H||wh<14||ww<14) continue;
+    const sx=Math.max(2,Math.round(ww*0.12)), sy=Math.max(2,Math.round(wh*0.12));
+    for(let py=0;py+wh<=WORK_H;py+=sy) for(let px=0;px+ww<=WORK_W;px+=sx){
+      const p=puntajeProp(px,py,ww,wh,m);
+      if(p>=PROP_MIN) cands.push({x:px,y:py,w:ww,h:wh,p,bc:lastBC,ncc:lastNCC});
+    }
+  }
+  cands.sort((a,b)=>b.p-a.p);
+  const out=[];
+  for(const c of cands){
+    const cx=c.x+c.w/2, cy=c.y+c.h/2;
+    if(out.every(o=>Math.hypot(cx-(o.x+o.w/2),cy-(o.y+o.h/2))>0.45*Math.max(c.w,o.w))) out.push(c);
+    if(out.length>=TOP_K) break;
+  }
+  return out;
+}
+function refinar(m,c,span){
+  let best={x:c.x,y:c.y,w:c.w,h:c.h,p:-2,bc:0,ncc:0};
+  const cx=c.x+c.w/2, cy=c.y+c.h/2;
+  for(const s of [0.88,0.94,1,1.06,1.12]){
+    const ww=Math.round(c.w*s), wh=Math.round(ww/m.ratio);
+    if(ww>WORK_W||wh>WORK_H||ww<14||wh<14) continue;
+    const rx=Math.round(ww*span), ry=Math.round(wh*span);
+    const stx=Math.max(1,Math.round(ww*0.03)), sty=Math.max(1,Math.round(wh*0.03));
+    for(let dy=-ry;dy<=ry;dy+=sty) for(let dx=-rx;dx<=rx;dx+=stx){
+      const px=Math.round(cx-ww/2+dx), py=Math.round(cy-wh/2+dy);
+      if(px<0||py<0||px+ww>WORK_W||py+wh>WORK_H) continue;
+      const p=puntajeProp(px,py,ww,wh,m);
+      if(p>best.p) best={x:px,y:py,w:ww,h:wh,p,bc:lastBC,ncc:lastNCC};
+    }
+  }
+  return best.p<=-1 ? null : best;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Verificación fina (48x48 sobre el frame completo, con giro)
+// ─────────────────────────────────────────────────────────────
+const patchBuf=new Float32Array(FINE_N*FINE_N*4);
+function evaluarParche(m,cx,cy,sw,sh,ang){
+  muestrear(frameData,FRAME_W,FRAME_H,cx,cy,sw,sh,ang,FINE_N,patchBuf);
+  corregirTinte(patchBuf,m.wb);
+  compensarSaturacion(patchBuf,m);
+  const w=makeDesc(patchBuf,FINE_N,m.opt.k,m.geom,false,m.idxNA);
+  const f=compareDesc(m.desc,w,m.opt.pesos);
+  const st=rawStats(w.raw,m.geom.idx);
+  f.F=fusion(f.score,f.bc);
+  f.mean=st.mean; f.sd=st.sd; f.sdRatio=st.sd/Math.max(1e-6,m.tsd);
+  f.cx=cx; f.cy=cy; f.sw=sw; f.sh=sh; f.ang=ang; f.marker=m;
+  return f;
+}
+function verificar(m,c,angles){
+  const cx=(c.x+c.w/2)*K_FRAME, cy=(c.y+c.h/2)*K_FRAME, sw=c.w*K_FRAME, sh=c.h*K_FRAME;
+  let best=null;
+  for(const a of angles){
+    const r=evaluarParche(m,cx,cy,sw,sh,a);
+    if(!best||r.score>best.score) best=r;
+    if(best.score>0.82) break;
+  }
+  best.box=c;
+  return best;
+}
+// Nitidez del pico: la correlación debe caer al mover la ventana. Un sticker real cae mucho;
+// un patrón repetitivo (rejas, azulejos, texto) casi no cae.
+function nitidez(m,r){
+  const d=0.2, ca=Math.cos(r.ang), sa=Math.sin(r.ang); let sum=0;
+  for(const [dx,dy] of [[d,0],[-d,0],[0,d],[0,-d]]){
+    const ox=dx*r.sw*ca-dy*r.sh*sa, oy=dx*r.sw*sa+dy*r.sh*ca;
+    sum+=evaluarParche(m,r.cx+ox,r.cy+oy,r.sw,r.sh,r.ang).score;
+  }
+  return r.score-sum/4;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Máquina de estados: buscar → confirmar → seguir → perder
+// ─────────────────────────────────────────────────────────────
+function activarMarcador(m,best){
+  activeTarget=m.data;
+  trackBox={x:best.box.x,y:best.box.y,w:best.box.w,h:best.box.h};
+  trackAng=best.ang;
+  detected=true; pending=null; missCount=0; swapCount=0;
+  onActivar(m,trackBox);
+}
+function perder(ts,ahora){
+  detected=false; missCount=0; swapCount=0; activeTarget=null; trackBox=null; pending=null;
+  cooldownUntil=(ts||ahora||0)+COOLDOWN_MS;
+  onPerder();
+}
+function resetDeteccion(){
+  detected=false; activeTarget=null; trackBox=null; pending=null; missCount=0; swapCount=0; cooldownUntil=0;
+}
+function lineaDebug(r){
+  return `${r.marker.data.id.padEnd(11)} S:${r.score.toFixed(2)} bc:${r.bc.toFixed(2)} g:${r.g.toFixed(2)} e:${r.e.toFixed(2)} z:${r.goodFrac.toFixed(2)} sd:${r.sdRatio.toFixed(2)} a:${Math.round(r.ang/DEG)}`;
+}
+
+function buscar(){
+  const info=`luz:${frameLuma.toFixed(0)} snr:${snr.toFixed(1)} osc:${darkness.toFixed(2)}`;
+  if(frameLuma<MIN_FRAME_LUMA){
+    pending=null; onEstado('Muy oscuro 🌑 Enciende la luz 🔦'); onDebug(info+' → muy oscuro'); return;
+  }
+  if(snr<MIN_SNR){
+    pending=null; onEstado('Poca luz o sin detalle 🔦 Acerca el sticker'); onDebug(info+' → sin detalle/ruido'); return;
+  }
+  const res=[];
+  for(const m of markers){
+    const cands=proponer(m).map(c=>refinar(m,c,0.08)).filter(Boolean).sort((a,b)=>b.p-a.p).slice(0,2);
+    let bm=null;
+    cands.forEach((c,i)=>{
+      if(i>0 && c.p<0.75*cands[0].p) return;
+      const r=verificar(m,c,m.opt.angles);
+      if(!bm||r.F>bm.F) bm=r;
+    });
+    if(bm) res.push(bm);
+  }
+  res.sort((a,b)=>b.F-a.F);
+  const best=res[0], second=res[1];
+
+  let ok=false, sharp=NaN;
+  if(best){
+    const m=best.marker, sens=m.opt.sens;
+    const th    =(DETECT_TH-DETECT_RELAX*darkness)/sens;
+    const bcMin =(BC_MIN-0.08*darkness)/sens;
+    const gfrac =(GOOD_FRAC-0.06*darkness)/sens;
+    ok = best.score>=th
+      && best.bc>=bcMin
+      && best.goodFrac>=gfrac
+      && best.e>=EDGE_MIN
+      && best.mean>=MIN_PATCH_LUMA
+      && best.sdRatio>=MIN_SD_RATIO
+      && (!second || best.F-second.F>=margenPar(m,second.marker));
+    if(ok){ sharp=nitidez(m,best); ok = sharp>=SHARP_MIN; }
+  }
+  onDebug(res.map(lineaDebug).join('<br>')+`<br>${info} sharp:${isNaN(sharp)?'-':sharp.toFixed(2)} pend:${pending?pending.id+' x'+pending.n:'-'}`);
+
+  if(ok){
+    const id=best.marker.data.id, sz=Math.max(best.sw,best.sh);
+    const igual = pending && pending.id===id
+      && Math.hypot(best.cx-pending.cx,best.cy-pending.cy)<0.30*sz
+      && sz/pending.sz>0.7 && sz/pending.sz<1.43;
+    if(igual){ pending.n++; pending.cx=best.cx; pending.cy=best.cy; pending.sz=sz; pending.best=best; pending.miss=0; }
+    else pending={id,n:1,cx:best.cx,cy:best.cy,sz,best,miss:0};
+    const need=CONFIRM_FRAMES+Math.round(darkness*2);   // 4 con luz, hasta 6 con poca luz
+    if(pending.n>=need) activarMarcador(best.marker,best);
+    else onEstado('Analizando imagen… 🔍');
+  } else {
+    if(pending && ++pending.miss>1) pending=null;       // tolera 1 lectura mala (cámaras con ruido)
+    onEstado(pending?'Analizando imagen… 🔍':'Centra la imagen en el visor 👁️');
+  }
+}
+
+function seguir(ts,ahora){
+  const m=markers.find(mm=>mm.data.id===activeTarget.id);
+  let r=null, c=null;
+  if(m && frameLuma>=MIN_FRAME_LUMA){
+    c=refinar(m,trackBox,0.20);
+    if(c) r=verificar(m,c,[trackAng,trackAng-6*DEG,trackAng+6*DEG]);
+  }
+  const lt=m?(LOSE_TH-TRACK_RELAX*darkness)/m.opt.sens:LOSE_TH;
+  const okT = r && r.score>=lt && r.bc>=BC_LOSE && r.mean>=MIN_PATCH_LUMA*0.7;
+  let msg=`Siguiendo ${activeTarget.id} S:${r?r.score.toFixed(2):'-'} bc:${r?r.bc.toFixed(2):'-'} Miss:${missCount}`;
+  if(okT){
+    missCount=0; trackAng=r.ang;
+    trackBox.x+=(c.x-trackBox.x)*SMOOTH; trackBox.y+=(c.y-trackBox.y)*SMOOTH;
+    trackBox.w+=(c.w-trackBox.w)*SMOOTH; trackBox.h+=(c.h-trackBox.h)*SMOOTH;
+    // ¿otro sticker encaja claramente mejor en el mismo sitio? (cambiaron de sticker)
+    let peor=false;
+    for(const o of markers){
+      if(o===m) continue;
+      const ro=evaluarParche(o,r.cx,r.cy,r.sw,r.sh,r.ang);
+      if(ro.F>r.F+0.05) peor=true;
+    }
+    swapCount=peor?swapCount+1:0;
+    if(swapCount>=3){ perder(ts,ahora); msg+=' → otro sticker'; }
+  } else if(++missCount>=MISS_MAX){
+    perder(ts,ahora);
+  }
+  onDebug(msg);
+}
+
+function procesarFrame(data,FW,FH,ts,ahora){
+  prepararFrame(data,FW,FH);
+  if(!detected) buscar(); else seguir(ts,ahora);
+}
+/*==CORE_END==*/
+
+// ─────────────────────────────────────────────────────────────
+// Interfaz / cámara
+// ─────────────────────────────────────────────────────────────
+// Stickers y animaciones: se leen de catalogo.js (STICKERS)
+const MEDIA_PAIRS = STICKERS.map(s => ({
+  id: s.id, nombre: s.nombre, imageSrc: s.imagen, videoSrc: s.video, deteccion: s.deteccion
+}));
+
+const DEBUG = location.search.includes('debug');
+const dbg   = document.getElementById('dbg');
+if (DEBUG) dbg.style.display='block';
+
+const splash     = document.getElementById('splash');
+const hud        = document.getElementById('hud');
+const hudPill    = document.getElementById('hud-pill');
+const errorMsg   = document.getElementById('error-msg');
+const camVideo   = document.getElementById('cam-video');
+const arCanvas   = document.getElementById('ar-canvas');
+const horrorSrc  = document.getElementById('horror-src');
+const viewfinder = document.getElementById('viewfinder');
+const ctx        = arCanvas.getContext('2d', { alpha:true });
+
+// Vistas previas en la pantalla Splash
+const previewsContainer = document.getElementById('previews-container');
+MEDIA_PAIRS.forEach(pair => {
+  const frame = document.createElement('div');
+  frame.className = 'img-frame';
+  frame.innerHTML = `<img src="${pair.imageSrc}" alt="${pair.nombre}"/>`;
+  previewsContainer.appendChild(frame);
+});
+
+let active=false, videoAlpha=0;
+
+// Callbacks del motor
+onEstado = txt => { if(!detected) hudPill.textContent = txt; };
+onDebug  = txt => { if(DEBUG) dbg.innerHTML = txt; };
+onActivar = (m,box) => {
+  viewfinder.style.aspectRatio = m.ratio;
+  horrorSrc.src = activeTarget.videoSrc;
+  horrorSrc.currentTime = 0;
+  horrorSrc.load();
+  horrorSrc.play().catch(()=>{});
+  const nueva = desbloquear(activeTarget.id);
+  hudPill.textContent = `👻 ${activeTarget.nombre||activeTarget.id} · `+
+    (nueva?`🧩 ¡pieza desbloqueada! (${progresoPuzzle()})`:`ya tenías esta pieza (${progresoPuzzle()})`);
+  hudPill.classList.add('found');
+  viewfinder.style.opacity = '0';
+};
+onPerder = () => {
+  horrorSrc.pause();
+  hudPill.textContent = 'Centra la imagen en el visor 👁️';
+  hudPill.classList.remove('found');
+  viewfinder.style.opacity = '1';
+};
+
+// Carga de plantillas: cada sticker se dibuja sobre su color de fondo (PNG con transparencias)
+function loadMarkers(){
+  return Promise.all(MEDIA_PAIRS.map(item => new Promise(res => {
+    const img=new Image();
+    img.onload=()=>{
+      try{
+        const opt=opcionesDeteccion(item.deteccion);
+        const ratio=img.naturalWidth/img.naturalHeight;
+        const TW = ratio>=1 ? 192 : Math.round(192*ratio);
+        const TH = ratio>=1 ? Math.round(192/ratio) : 192;
+        const cv=document.createElement('canvas'); cv.width=TW; cv.height=TH;
+        const cx=cv.getContext('2d',{willReadFrequently:true}); cx.imageSmoothingQuality='high';
+        cx.fillStyle=opt.fondo; cx.fillRect(0,0,TW,TH);
+        cx.drawImage(img,0,0,TW,TH);
+        agregarMarcador(item, cx.getImageData(0,0,TW,TH).data, TW, TH);
+      }catch(e){ console.error('No se pudo procesar',item.imageSrc,e); }
+      res();
+    };
+    img.onerror=()=>{ console.warn('No se pudo cargar',item.imageSrc); res(); };
+    img.src=item.imageSrc;
+  }))).then(()=>{ calcConf(); if(DEBUG) console.log('Marcadores listos:',markers.map(m=>m.data.id+' '+m.ratio.toFixed(2))); });
+}
+loadMarkers();
+
+// Lectura del frame de la cámara (una sola lectura por ciclo de detección)
+const frameCanvas=document.createElement('canvas');
+const frameCtx=frameCanvas.getContext('2d',{willReadFrequently:true});
+frameCtx.imageSmoothingQuality='high';
+function leerFrame(){
+  const vw=camVideo.videoWidth, vh=camVideo.videoHeight;
+  if(!vw||!vh) return null;
+  let fh=Math.round(FRAME_W*vh/vw); if(fh%2) fh++;
+  if(frameCanvas.width!==FRAME_W||frameCanvas.height!==fh){ frameCanvas.width=FRAME_W; frameCanvas.height=fh; frameCtx.imageSmoothingQuality='high'; }
+  frameCtx.drawImage(camVideo,0,0,FRAME_W,fh);
+  return frameCtx.getImageData(0,0,FRAME_W,fh).data;
+}
+
+const btnTorch=document.getElementById('btn-torch');
+let camTrack=null, torchOn=false;
+async function setupCameraExtras(stream){
+  camTrack=stream.getVideoTracks()[0];
+  let caps={};
+  try{ caps=camTrack.getCapabilities?camTrack.getCapabilities():{}; }catch(e){}
+  const tryApply=async c=>{ try{ await camTrack.applyConstraints({advanced:[c]}); }catch(e){} };
+  if(caps.exposureMode && caps.exposureMode.includes('continuous')) await tryApply({exposureMode:'continuous'});
+  if(caps.focusMode && caps.focusMode.includes('continuous'))       await tryApply({focusMode:'continuous'});
+  if(caps.exposureCompensation){
+    const e=(typeof AJUSTES_AR!=='undefined'&&typeof AJUSTES_AR.exposicion==='number')?Math.max(-1,Math.min(1,AJUSTES_AR.exposicion)):0.3;
+    const c=caps.exposureCompensation;
+    await tryApply({exposureCompensation: e>=0 ? c.max*e : c.min*(-e)});
+  }
+  if(caps.torch) btnTorch.style.display='block';
+}
+btnTorch.addEventListener('click',async()=>{
+  if(!camTrack) return;
+  torchOn=!torchOn;
+  try{ await camTrack.applyConstraints({advanced:[{torch:torchOn}]}); }catch(e){ torchOn=!torchOn; }
+  btnTorch.textContent=torchOn?'🔦 Apagar':'🔦 Luz';
+});
+
+async function abrirCamara(){
+  // Si el dispositivo no acepta la resolución pedida, se intenta con opciones más simples
+  const intentos=[
+    {video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}}},
+    {video:{facingMode:'environment'}},
+    {video:true}
+  ];
+  let ultimo=null;
+  for(const c of intentos){
+    try{ return await navigator.mediaDevices.getUserMedia(c); }catch(e){ ultimo=e; }
+  }
+  throw ultimo;
+}
+async function iniciarAR(){
+  if(!navigator.mediaDevices?.getUserMedia){errorMsg.classList.add('visible');return;}
+  try{
+    const stream=await abrirCamara();
+    camVideo.srcObject=stream;
+    await camVideo.play();
+    setupCameraExtras(stream);
+    splash.classList.add('hidden');
+    setTimeout(()=>splash.style.display='none',550);
+    camVideo.classList.add('active');
+    arCanvas.classList.add('active');
+    viewfinder.classList.add('active');
+    hud.classList.add('visible');
+    active=true;
+    resizeCanvas();
+    requestAnimationFrame(loop);
+  }catch(e){errorMsg.classList.add('visible');}
+}
+
+function resizeCanvas(){
+  arCanvas.width=window.innerWidth;
+  arCanvas.height=window.innerHeight;
+}
+window.addEventListener('resize',resizeCanvas);
+
+let lastDetect=0, costMs=0;
+function loop(ts){
+  if(!active) return;
+  requestAnimationFrame(loop);
+  ctx.clearRect(0,0,arCanvas.width,arCanvas.height);
+  // En equipos lentos el intervalo crece solo para no trabar el video
+  if(ts-lastDetect>Math.max(DETECT_MS,costMs*1.5) && ts>=cooldownUntil && markersReady && markers.length>0 && camVideo.readyState>=2){
+    lastDetect=ts;
+    const t0=performance.now();
+    const data=leerFrame();
+    if(data) procesarFrame(data,FRAME_W,frameCanvas.height,ts,t0);
+    costMs=0.7*costMs+0.3*(performance.now()-t0);
+  }
+  if(detected) videoAlpha=Math.min(1,videoAlpha+0.08);
+  else         videoAlpha=Math.max(0,videoAlpha-0.18);
+  if(videoAlpha>0.01) renderVideo();
+}
+
+function renderVideo(){
+  if(horrorSrc.readyState<2) return;
+  const vfR=viewfinder.getBoundingClientRect();
+  const fx=vfR.left, fy=vfR.top, fw=vfR.width, fh=vfR.height;
+  const vw=horrorSrc.videoWidth||1920, vh=horrorSrc.videoHeight||1080;
+  const scale=Math.max(fw/vw, fh/vh);
+  const dw=vw*scale, dh=vh*scale;
+  const dx=fx+(fw-dw)*0.5, dy=fy+(fh-dh)*0.5;
+  ctx.save();
+  ctx.globalAlpha=videoAlpha;
+  ctx.beginPath();
+  ctx.rect(fx,fy,fw,fh);
+  ctx.clip();
+  ctx.drawImage(horrorSrc,dx,dy,dw,dh);
+  ctx.restore();
+}
+
+function desbloquear(id){
+  try{
+    const lista=JSON.parse(localStorage.getItem(CLAVE_GUARDADO))||[];
+    if(lista.includes(id)) return false;
+    lista.push(id); localStorage.setItem(CLAVE_GUARDADO,JSON.stringify(lista));
+    return true;
+  }catch(e){ return false; }
+}
+function progresoPuzzle(){
+  try{
+    const lista=JSON.parse(localStorage.getItem(CLAVE_GUARDADO))||[];
+    return lista.filter(id=>STICKERS.some(s=>s.id===id)).length+'/'+STICKERS.length;
+  }catch(e){ return ''; }
+}
+
+document.getElementById('btn-album').addEventListener('click',()=>{ location.href='Album.html'; });
+document.getElementById('start-btn').addEventListener('click', iniciarAR);
+iniciarAR();
+</script>
+</body>
+</html>
